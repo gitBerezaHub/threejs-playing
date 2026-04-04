@@ -1,152 +1,139 @@
-import * as THREE from 'three'
-import {OrbitControls, GLTFLoader} from "three/addons";
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
 
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.shadowMap.enabled = true;
+document.body.appendChild(renderer.domElement);
 
-const renderer = new THREE.WebGLRenderer({
-    antialias: true
-})
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x111122);
+scene.fog = new THREE.FogExp2(0x111122, 0.008);
 
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
+const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
 
-renderer.setSize(window.innerWidth, window.innerHeight)
+const controls = new PointerLockControls(camera, renderer.domElement);
+scene.add(controls.object);
 
-renderer.shadowMap.enabled = true
+const minHeight = 0.45
 
-document.body.appendChild(renderer.domElement)
+controls.object.position.set(0, minHeight, 1.5);
 
-const scene = new THREE.Scene()
-scene.background = new THREE.Color(0x202025)
+document.addEventListener('click', () => {
+    controls.lock();
+});
 
-const camera = new THREE.PerspectiveCamera(
-    75,
-    window.innerWidth / window.innerHeight,
-    0.1,
-    1000
-)
+const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
+dirLight.position.set(5, 10, 7);
+dirLight.castShadow = true;
+dirLight.receiveShadow = true;
+scene.add(dirLight);
 
-camera.position.z = 7
+const ambientLight = new THREE.AmbientLight(0x404060, 0.6);
+scene.add(ambientLight);
 
-const controls = new OrbitControls(camera, renderer.domElement)
+const backLight = new THREE.PointLight(0x8866ff, 0.5);
+backLight.position.set(-3, 5, -5);
+scene.add(backLight);
 
-controls.target.set(0, 0, 0)
-controls.update()
-controls.enableDamping = true
+const fillLight = new THREE.PointLight(0xffaa66, 0.4);
+fillLight.position.set(0, -2, 0);
+scene.add(fillLight);
 
-const light = new THREE.DirectionalLight(0xffffff, 1)
-light.position.set(5, 5, 5)
-light.castShadow = true
-scene.add(light)
+const world = new THREE.Group();
+scene.add(world);
 
-const ambientLight = new THREE.AmbientLight(0xffffff, 0.3)
-scene.add(ambientLight)
-
-const pointLight = new THREE.PointLight(0xffffff, 2)
-pointLight.position.set(-5, 3, 5)
-scene.add(pointLight)
-
-const hemiLight = new THREE.HemisphereLight(0xffffff, 0x080820, 0.5)
-scene.add(hemiLight)
-
-const geometry = new THREE.BoxGeometry()
-const materialStandard = new THREE.MeshStandardMaterial({
-    color: 0x44aa88,
-    metalness: 0.5,
-    roughness: 0.5
-})
-
-const cube = new THREE.Mesh(geometry, materialStandard)
-cube.castShadow = true
-cube.receiveShadow = true
-cube.position.x = 2
-scene.add(cube)
-
-const planeGeometry = new THREE.PlaneGeometry(10, 10)
-const planeMaterial = new THREE.MeshStandardMaterial({
-    color: 0x999999
-})
-const plane = new THREE.Mesh(planeGeometry, planeMaterial)
-plane.rotation.x = -Math.PI / 2
-plane.position.y = -1.5
-plane.receiveShadow = true
-scene.add(plane)
-
+let mixer
+const clock = new THREE.Clock()
 const loader = new GLTFLoader();
-
-loader.load(
-    'public/models/ToyCar.glb',
-    function(gltf) {
+loader.load('/models/scene.gltf',
+    (gltf) => {
         const model = gltf.scene;
-        const scaleLevel = 70
-        model.position.x = -2
-        model.scale.set(scaleLevel, scaleLevel, scaleLevel)
+        model.scale.set(0.05, 0.05, 0.05);
+        model.rotation.y = Math.PI;
+        model.position.set(0, 0, 0);
 
         model.traverse((child) => {
             if (child.isMesh) {
-                child.castShadow = true
-                child.receiveShadow = true
+                child.castShadow = true;
+                child.receiveShadow = true;
             }
-        })
+        });
 
-        scene.add(model);
-    },
-    function(xhr) {
-        console.log((xhr.loaded / xhr.total * 100) + '% loaded');
-    },
-    function(error) {
-        console.log('An error happened: ', error);
+        world.add(model);
+
+        if (gltf.animations.length) {
+            mixer = new THREE.AnimationMixer(gltf.scene)
+
+            const action = mixer.clipAction(gltf.animations[0])
+            action.play()
+        }
     }
 );
 
+const keyState = {
+    KeyW: false, KeyS: false,
+    KeyA: false, KeyD: false,
+    Space: false, ShiftLeft: false
+};
 
-const raycaster = new THREE.Raycaster()
+document.addEventListener('keydown', (e) => {
+    if (keyState.hasOwnProperty(e.code)) keyState[e.code] = true;
+});
+document.addEventListener('keyup', (e) => {
+    if (keyState.hasOwnProperty(e.code)) keyState[e.code] = false;
+});
 
-const mouse = new THREE.Vector2()
+const moveSpeed = 0.5;
+const lookSpeed = 0.002;
 
-let isHovered = false
-
-const clock = new THREE.Clock()
+let previousTime = performance.now();
 
 function animate() {
-    requestAnimationFrame(animate)
+    const now = performance.now();
+    let delta = Math.min(0.033, (now - previousTime) / 1000);
+    previousTime = now;
 
-    const delta = clock.getDelta()
+    if (mixer) mixer.update(delta)
 
-    cube.rotation.x += delta
-    cube.rotation.y += delta
+    if (controls.isLocked) {
+        const actualMove = new THREE.Vector3(0, 0, 0);
 
-    controls.update()
+        if (keyState.KeyW) actualMove.z += 1;
+        if (keyState.KeyS) actualMove.z -= 1;
+        if (keyState.KeyA) actualMove.x -= 1;
+        if (keyState.KeyD) actualMove.x += 1;
+        if (keyState.Space) actualMove.y += 1;
+        if (keyState.ShiftLeft) actualMove.y -= 1;
 
-    raycaster.setFromCamera(mouse, camera)
+        actualMove.normalize();
 
-    const intersects = raycaster.intersectObjects([cube])
-    if (intersects.length > 0) {
-        if (!isHovered) {
-            cube.material.color.set(0xff0000)
-            document.body.style.cursor = "pointer"
-            isHovered = true
-        }
-    } else {
-        if (isHovered) {
-            cube.material.color.set(0x44aa88)
-            document.body.style.cursor = "default"
-            isHovered = false
-        }
+        const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
+        const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
+        const up = new THREE.Vector3(0, 1, 0);
+
+        let moveDelta = new THREE.Vector3(0, 0, 0);
+        moveDelta.addScaledVector(forward, actualMove.z);
+        moveDelta.addScaledVector(right, actualMove.x);
+        moveDelta.addScaledVector(up, actualMove.y);
+
+        moveDelta.multiplyScalar(moveSpeed * delta);
+        controls.object.position.add(moveDelta);
     }
 
-    renderer.render(scene, camera)
+    fillLight.position.copy(controls.object.position);
+    fillLight.position.y -= 1;
+
+    renderer.render(scene, camera);
+    requestAnimationFrame(animate);
 }
 
-animate()
+animate();
 
-window.addEventListener('resize', () => {
-    camera.aspect = window.innerWidth / window.innerHeight
-    camera.updateProjectionMatrix()
-
-    renderer.setSize(window.innerWidth, window.innerHeight)
-    renderer.setPixelRatio(window.devicePixelRatio)
-})
-
-window.addEventListener('mousemove', (event) => {
-    mouse.x = (event.clientX / window.innerWidth) * 2 - 1
-    mouse.y = -(event.clientY / window.innerHeight) * 2 + 1
-})
+window.addEventListener('resize', onWindowResize, false);
+function onWindowResize() {
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+}
