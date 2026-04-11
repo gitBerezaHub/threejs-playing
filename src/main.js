@@ -1,139 +1,200 @@
-import * as THREE from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
+import * as THREE from 'three'
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js'
+import {PointerLockControls} from 'three/addons/controls/PointerLockControls.js'
+import RAPIER from '@dimforge/rapier3d-compat'
 
-const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setSize(window.innerWidth, window.innerHeight);
-renderer.shadowMap.enabled = true;
-document.body.appendChild(renderer.domElement);
+const renderer = new THREE.WebGLRenderer({antialias: true})
+renderer.setSize(window.innerWidth, window.innerHeight)
+renderer.shadowMap.enabled = true
+document.body.appendChild(renderer.domElement)
 
-const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x111122);
-scene.fog = new THREE.FogExp2(0x111122, 0.008);
+const scene = new THREE.Scene()
+scene.background = new THREE.Color(0xcfecf7)
+scene.fog = new THREE.FogExp2(0x111122, 0.008)
 
-const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+const camera = new THREE.PerspectiveCamera(
+    90,
+    window.innerWidth / window.innerHeight,
+    0.1,
+    1000
+)
 
-const controls = new PointerLockControls(camera, renderer.domElement);
-scene.add(controls.object);
+const controls = new PointerLockControls(camera, renderer.domElement)
+scene.add(controls.object)
 
-const minHeight = 0.45
+document.addEventListener('click', () => controls.lock())
 
-controls.object.position.set(0, minHeight, 1.5);
+scene.add(new THREE.AmbientLight(0x404060, 10))
 
-document.addEventListener('click', () => {
-    controls.lock();
-});
+const dirLight = new THREE.DirectionalLight(0xffffff, 1.2)
+dirLight.position.set(5, 10, 7)
+dirLight.castShadow = true
+scene.add(dirLight)
 
-const dirLight = new THREE.DirectionalLight(0xffffff, 1.2);
-dirLight.position.set(5, 10, 7);
-dirLight.castShadow = true;
-dirLight.receiveShadow = true;
-scene.add(dirLight);
-
-const ambientLight = new THREE.AmbientLight(0x404060, 0.6);
-scene.add(ambientLight);
-
-const backLight = new THREE.PointLight(0x8866ff, 0.5);
-backLight.position.set(-3, 5, -5);
-scene.add(backLight);
-
-const fillLight = new THREE.PointLight(0xffaa66, 0.4);
-fillLight.position.set(0, -2, 0);
-scene.add(fillLight);
-
-const world = new THREE.Group();
-scene.add(world);
-
-let mixer
-const clock = new THREE.Clock()
-const loader = new GLTFLoader();
-loader.load('/models/scene.gltf',
-    (gltf) => {
-        const model = gltf.scene;
-        model.scale.set(0.05, 0.05, 0.05);
-        model.rotation.y = Math.PI;
-        model.position.set(0, 0, 0);
-
-        model.traverse((child) => {
-            if (child.isMesh) {
-                child.castShadow = true;
-                child.receiveShadow = true;
-            }
-        });
-
-        world.add(model);
-
-        if (gltf.animations.length) {
-            mixer = new THREE.AnimationMixer(gltf.scene)
-
-            const action = mixer.clipAction(gltf.animations[0])
-            action.play()
-        }
-    }
-);
+const fillLight = new THREE.PointLight(0xffaa66, 0.4)
+scene.add(fillLight)
 
 const keyState = {
     KeyW: false, KeyS: false,
     KeyA: false, KeyD: false,
-    Space: false, ShiftLeft: false
-};
+}
 
-document.addEventListener('keydown', (e) => {
-    if (keyState.hasOwnProperty(e.code)) keyState[e.code] = true;
-});
-document.addEventListener('keyup', (e) => {
-    if (keyState.hasOwnProperty(e.code)) keyState[e.code] = false;
-});
+document.addEventListener('keydown', e => {
+    if (e.code in keyState) keyState[e.code] = true
+})
 
-const moveSpeed = 0.5;
-const lookSpeed = 0.002;
+document.addEventListener('keyup', e => {
+    if (e.code in keyState) keyState[e.code] = false
+})
 
-let previousTime = performance.now();
+let physicsWorld
+let playerBody
+let mixer
+
+async function initPhysics() {
+
+    await RAPIER.init()
+
+    physicsWorld = new RAPIER.World({x: 0, y: -9.81, z: 0})
+
+    const bodyDesc = RAPIER.RigidBodyDesc
+        .dynamic()
+        .setTranslation(1, 5, 15)
+
+    playerBody = physicsWorld.createRigidBody(bodyDesc)
+
+    playerBody.lockRotations(true, true)
+
+    const colliderDesc =
+        RAPIER.ColliderDesc.capsule(1, 0.2)
+
+    physicsWorld.createCollider(colliderDesc, playerBody)
+}
+
+
+async function loadLevel() {
+
+    const loader = new GLTFLoader()
+
+    loader.load('/models/scene.gltf', (gltf) => {
+
+        console.log(gltf)
+
+        const model = gltf.scene
+        model.scale.setScalar(1)
+        model.rotation.y = Math.PI
+
+        model.updateMatrixWorld(true)
+
+        model.traverse(child => {
+
+            if (!child.isMesh) return
+
+            child.castShadow = true
+            child.receiveShadow = true
+
+            const geo = child.geometry.clone()
+            geo.applyMatrix4(child.matrixWorld)
+
+            const vertices = geo.attributes.position.array
+            const indices = geo.index.array
+
+            const collider =
+                RAPIER.ColliderDesc.trimesh(vertices, indices)
+
+            physicsWorld.createCollider(collider)
+        })
+
+        scene.add(model)
+
+        if (gltf.animations.length) {
+            mixer = new THREE.AnimationMixer(model)
+            mixer.clipAction(gltf.animations[0]).play()
+        }
+    })
+}
+
+const tempVec = new THREE.Vector3()
+
+function updatePlayer() {
+
+    if (!controls.isLocked) return
+
+    const velocity = playerBody.linvel()
+
+    let move = new THREE.Vector3()
+
+    if (keyState.KeyW) move.z += 1
+    if (keyState.KeyS) move.z -= 1
+    if (keyState.KeyA) move.x -= 1
+    if (keyState.KeyD) move.x += 1
+
+    move.normalize()
+
+    const forward = tempVec.set(0, 0, -1)
+        .applyQuaternion(camera.quaternion)
+
+    const right = new THREE.Vector3(1, 0, 0)
+        .applyQuaternion(camera.quaternion)
+
+    const direction = new THREE.Vector3()
+        .addScaledVector(forward, move.z)
+        .addScaledVector(right, move.x)
+
+    direction.normalize()
+
+    const SPEED = 5
+
+    playerBody.setLinvel({
+        x: direction.x * SPEED,
+        y: velocity.y,
+        z: direction.z * SPEED
+    }, true)
+}
+
+const clock = new THREE.Clock()
 
 function animate() {
-    const now = performance.now();
-    let delta = Math.min(0.033, (now - previousTime) / 1000);
-    previousTime = now;
+
+    requestAnimationFrame(animate)
+
+    const delta = clock.getDelta()
 
     if (mixer) mixer.update(delta)
 
-    if (controls.isLocked) {
-        const actualMove = new THREE.Vector3(0, 0, 0);
+    updatePlayer()
 
-        if (keyState.KeyW) actualMove.z += 1;
-        if (keyState.KeyS) actualMove.z -= 1;
-        if (keyState.KeyA) actualMove.x -= 1;
-        if (keyState.KeyD) actualMove.x += 1;
-        if (keyState.Space) actualMove.y += 1;
-        if (keyState.ShiftLeft) actualMove.y -= 1;
+    physicsWorld.step()
 
-        actualMove.normalize();
+    const pos = playerBody.translation()
 
-        const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(camera.quaternion);
-        const right = new THREE.Vector3(1, 0, 0).applyQuaternion(camera.quaternion);
-        const up = new THREE.Vector3(0, 1, 0);
+    controls.object.position.set(
+        pos.x,
+        pos.y,
+        pos.z
+    )
 
-        let moveDelta = new THREE.Vector3(0, 0, 0);
-        moveDelta.addScaledVector(forward, actualMove.z);
-        moveDelta.addScaledVector(right, actualMove.x);
-        moveDelta.addScaledVector(up, actualMove.y);
+    fillLight.position.copy(controls.object.position)
+    fillLight.position.y -= 1
 
-        moveDelta.multiplyScalar(moveSpeed * delta);
-        controls.object.position.add(moveDelta);
-    }
-
-    fillLight.position.copy(controls.object.position);
-    fillLight.position.y -= 1;
-
-    renderer.render(scene, camera);
-    requestAnimationFrame(animate);
+    renderer.render(scene, camera)
 }
 
-animate();
+async function start() {
 
-window.addEventListener('resize', onWindowResize, false);
-function onWindowResize() {
-    camera.aspect = window.innerWidth / window.innerHeight;
-    camera.updateProjectionMatrix();
-    renderer.setSize(window.innerWidth, window.innerHeight);
+    await initPhysics()
+    await loadLevel()
+    animate()
+
 }
+
+start()
+
+
+window.addEventListener('resize', () => {
+
+    camera.aspect = window.innerWidth / window.innerHeight
+    camera.updateProjectionMatrix()
+    renderer.setSize(window.innerWidth, window.innerHeight)
+
+})
